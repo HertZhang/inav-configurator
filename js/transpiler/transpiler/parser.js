@@ -10,6 +10,7 @@
 
 import * as acorn from 'acorn';
 import { VariableHandler } from './variable_handler.js';
+import { extractValue as sharedExtractValue, extractIdentifier as sharedExtractIdentifier } from './expression_utils.js';
 
 /**
  * JavaScript Parser for INAV subset
@@ -241,6 +242,21 @@ class JavaScriptParser {
           decl.init.name === 'inav') {
         return {
           type: 'Destructuring',
+          loc: node.loc,
+          range: node.range
+        };
+      }
+
+      // Check for: var latch1 = sticky({on: ..., off: ...})
+      if (decl.id && decl.id.type === 'Identifier' &&
+          decl.init &&
+          decl.init.type === 'CallExpression' &&
+          decl.init.callee && decl.init.callee.type === 'Identifier' &&
+          decl.init.callee.name === 'sticky') {
+        return {
+          type: 'StickyAssignment',
+          target: decl.id.name,
+          args: decl.init.arguments,
           loc: node.loc,
           range: node.range
         };
@@ -539,6 +555,15 @@ class JavaScriptParser {
       if (expr && expr.type === 'AssignmentExpression') {
         return this.transformAssignment(expr, stmt.loc, stmt.range);
       }
+      // Handle update expressions (++, --) inside if bodies
+      if (expr && expr.type === 'UpdateExpression') {
+        return this.transformUpdateExpression(expr, stmt.loc, stmt.range);
+      }
+    }
+
+    // Support variable declarations in bodies (var latch1 = sticky({...}), let x = ...)
+    if (stmt.type === 'VariableDeclaration') {
+      return this.transformVariableDeclaration(stmt);
     }
 
     // Support nested if statements in bodies - recursively transform them
@@ -560,17 +585,36 @@ class JavaScriptParser {
     const target = this.extractIdentifier(expr.left);
     const rightExpr = expr.right;
 
+    // Check if right side is sticky({on: ..., off: ...}) call
+    if (rightExpr.type === 'CallExpression' &&
+        rightExpr.callee && rightExpr.callee.type === 'Identifier' &&
+        rightExpr.callee.name === 'sticky') {
+      return {
+        type: 'StickyAssignment',
+        target,
+        args: rightExpr.arguments,
+        loc,
+        range
+      };
+    }
+
     // Check if right side is binary expression (could be arithmetic or comparison)
     if (rightExpr.type === 'BinaryExpression') {
       const operator = rightExpr.operator;
       const arithmeticOps = ['+', '-', '*', '/', '%'];
 
       if (arithmeticOps.includes(operator)) {
+        // For complex expressions (CallExpression, etc.), preserve the full AST node
+        // rather than trying to extract just an identifier string
+        const leftValue = rightExpr.left.type === 'CallExpression'
+          ? rightExpr.left  // Preserve full AST for function calls
+          : this.extractIdentifier(rightExpr.left);
+
         return {
           type: 'Assignment',
           target,
           operation: operator,
-          left: this.extractIdentifier(rightExpr.left),
+          left: leftValue,
           right: this.extractValue(rightExpr.right),
           loc,
           range
@@ -590,57 +634,21 @@ class JavaScriptParser {
 
   /**
    * Extract identifier/property path from expression
+   * Delegates to shared implementation in expression_utils.js
    */
   extractIdentifier(expr) {
-    if (!expr) return '';
-
-    if (expr.type === 'Identifier') {
-      return expr.name;
-    }
-
-    if (expr.type === 'MemberExpression') {
-      const object = this.extractIdentifier(expr.object);
-
-      if (expr.computed) {
-        // Computed access: gvar[0] or obj[prop]
-        const property = this.extractValue(expr.property);
-        return `${object}[${property}]`;
-      } else {
-        // Dot access: flight.altitude
-        const property = expr.property && expr.property.name ?
-          expr.property.name : '';
-        return property ? `${object}.${property}` : object;
-      }
-    }
-
-    return '';
+    return sharedExtractIdentifier(expr, (e) => this.extractValue(e));
   }
 
   /**
    * Extract value from expression
+   * Delegates to shared implementation in expression_utils.js
+   * Adds CallExpression handling specific to parser
    */
   extractValue(expr) {
-    if (!expr) return null;
-
-    if (expr.type === 'Literal') {
-      return expr.value;
-    }
-
-    if (expr.type === 'Identifier') {
-      return expr.name;
-    }
-
-    if (expr.type === 'MemberExpression') {
-      return this.extractIdentifier(expr);
-    }
-
-    if (expr.type === 'UnaryExpression' && expr.operator === '-') {
-      // Handle negative numbers
-      const val = this.extractValue(expr.argument);
-      return typeof val === 'number' ? -val : val;
-    }
-
-    return null;
+    return sharedExtractValue(expr, {
+      onCallExpression: (e) => this.transformExpression(e)
+    });
   }
 }
 

@@ -9,6 +9,8 @@
 
 'use strict';
 
+import { extractValue as sharedExtractValue, extractIdentifier as sharedExtractIdentifier } from './expression_utils.js';
+
 class ArrowFunctionHelper {
   constructor(codegen) {
     this.codegen = codegen; // Reference to code generator for condition transformation
@@ -130,6 +132,15 @@ class ArrowFunctionHelper {
       };
     }
 
+    // Handle call expressions: edge(...), delta(...), xor(...), etc.
+    if (expr.type === 'CallExpression') {
+      return {
+        type: 'CallExpression',
+        callee: expr.callee,
+        arguments: expr.arguments.map(arg => this.transformCondition(arg) || arg)
+      };
+    }
+
     // Handle identifiers and literals
     if (expr.type === 'Identifier') {
       return {
@@ -187,57 +198,18 @@ class ArrowFunctionHelper {
 
   /**
    * Extract identifier from Acorn AST node
+   * Delegates to shared implementation in expression_utils.js
    */
   extractIdentifier(expr) {
-    if (!expr) return '';
-
-    if (expr.type === 'Identifier') {
-      return expr.name;
-    }
-
-    if (expr.type === 'MemberExpression') {
-      const object = this.extractIdentifier(expr.object);
-
-      if (expr.computed) {
-        // Computed access: gvar[0] or rc[5]
-        const property = this.extractValue(expr.property);
-        return `${object}[${property}]`;
-      } else {
-        // Dot access: flight.altitude or override.vtx.power
-        const property = expr.property && expr.property.name ?
-          expr.property.name : '';
-        return property ? `${object}.${property}` : object;
-      }
-    }
-
-    return '';
+    return sharedExtractIdentifier(expr, (e) => this.extractValue(e));
   }
 
   /**
    * Extract value from Acorn AST node
+   * Delegates to shared implementation in expression_utils.js
    */
   extractValue(expr) {
-    if (!expr) return null;
-
-    if (expr.type === 'Literal') {
-      return expr.value;
-    }
-
-    if (expr.type === 'Identifier') {
-      return expr.name;
-    }
-
-    if (expr.type === 'MemberExpression') {
-      return this.extractIdentifier(expr);
-    }
-
-    if (expr.type === 'UnaryExpression' && expr.operator === '-') {
-      // Handle negative numbers
-      const val = this.extractValue(expr.argument);
-      return typeof val === 'number' ? -val : val;
-    }
-
-    return null;
+    return sharedExtractValue(expr);
   }
 
   /**
